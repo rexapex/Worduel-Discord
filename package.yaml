@@ -24,6 +24,7 @@ dependencies:
 - text
 - discord-haskell
 - unliftio
+- random
 
 ghc-options:
 - -Wall
@@ -60,3 +61,5 @@ tests:
     - -with-rtsopts=-N
     dependencies:
     - discord-worduel
+    - discord-haskell
+    - hspec

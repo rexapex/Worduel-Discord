@@ -1,4 +1,4 @@
 import GameSpec
 
 main :: IO ()
-GameSpec.spec
+main = GameSpec.spec
