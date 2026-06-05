@@ -12,6 +12,7 @@ import qualified Data.Text
 import Data.Text (Text)
 import qualified Data.Text.IO as TIO
 import Control.Monad (forM_, void, replicateM, when)
+import Control.Monad.Catch (try, SomeException)
 import Control.Monad.IO.Class
 import Data.List (find, deleteBy)
 import Data.IORef
@@ -229,11 +230,18 @@ getGameOfUser uid games = do
 
 onDiscordEvent :: IORef GlobalState -> GuildId -> Event -> DiscordHandler ()
 onDiscordEvent globalState guildId event = case event of
-    Ready _ _ _ _ _ _ (PartialApplication appId _) -> onReady appId guildId
-    InteractionCreate intr                         -> onInteractionCreate intr globalState
-    MessageCreate msg                              -> onMessageCreate msg globalState
-    MessageReactionAdd reaction                    -> onMessageReactionAdd reaction globalState
+    Ready _ _ _ _ _ _ (PartialApplication appId _) -> runEventHandler $ onReady appId guildId
+    InteractionCreate intr                         -> runEventHandler $ onInteractionCreate intr globalState
+    MessageCreate msg                              -> runEventHandler $ onMessageCreate msg globalState
+    MessageReactionAdd reaction                    -> runEventHandler $ onMessageReactionAdd reaction globalState
     _                                              -> return ()
+
+runEventHandler :: DiscordHandler () -> DiscordHandler ()
+runEventHandler action = do
+    result <- try action :: DiscordHandler (Either SomeException ())
+    case result of
+        Left e -> echo $ "Event Handler Exception: " <> showT e
+        Right h -> pure h
 
 onReady :: ApplicationId -> GuildId -> DiscordHandler ()
 onReady appId guildId = do

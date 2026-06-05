@@ -37,6 +37,7 @@ library
   build-depends:
       base >=4.7 && <5
     , discord-haskell
+    , exceptions
     , random
     , text
     , unliftio
@@ -53,6 +54,7 @@ executable discord-worduel-exe
       base >=4.7 && <5
     , discord-haskell
     , discord-worduel
+    , exceptions
     , random
     , text
     , unliftio
@@ -71,6 +73,7 @@ test-suite discord-worduel-test
       base >=4.7 && <5
     , discord-haskell
     , discord-worduel
+    , exceptions
     , random
     , text
     , unliftio

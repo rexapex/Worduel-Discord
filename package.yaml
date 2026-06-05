@@ -25,6 +25,7 @@ dependencies:
 - discord-haskell
 - unliftio
 - random
+- exceptions
 
 ghc-options:
 - -Wall
