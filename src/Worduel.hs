@@ -8,7 +8,7 @@ import Game
 
 import System.Random (randomRIO)
 
-import qualified Data.Text
+import qualified Data.Text as T
 import Data.Text (Text)
 import qualified Data.Text.IO as TIO
 import Control.Monad (forM_, void, replicateM, when)
@@ -17,12 +17,12 @@ import Control.Monad.IO.Class
 import Data.List (find, deleteBy)
 import Data.IORef
 import Data.Foldable (for_)
+import Data.Maybe (catMaybes, fromMaybe)
 
 import Discord
 import Discord.Types
 import Discord.Interactions
 import qualified Discord.Requests as R
-import Data.Maybe (catMaybes)
 import Discord.Requests (MessageDetailedOpts(MessageDetailedOpts))
 import WordList (targetWords)
 import qualified Discord.Interactions as R
@@ -143,8 +143,11 @@ createChallengeMsg intr senderId maybeOptions globalState = do
                                         sendReaction channelId msgId ":white_check_mark:"
                                         sendReaction channelId msgId ":x:"
 
-                                        let player1 = Player { playerUserId = senderId, playerHiddenWord = "" }
-                                        let player2 = Player { playerUserId = opponentId, playerHiddenWord = "" }
+                                        senderName <- requestPlayerName senderId
+                                        opponentName <- requestPlayerName opponentId
+
+                                        let player1 = Player { playerUserId = senderId, playerName = senderName, playerHiddenWord = "" }
+                                        let player2 = Player { playerUserId = opponentId, playerName = opponentName, playerHiddenWord = "" }
                                         let newGame = createGame player1 player2 (StoredMessage channelId msgId)
 
                                         GlobalState games <- liftIO $ readIORef globalState
@@ -156,8 +159,6 @@ createChallengeMsg intr senderId maybeOptions globalState = do
                             (interactionId intr)
                             (interactionToken intr)
                             (interactionResponseBasic "Invalid opponent");
-
-                    
         _ -> echo ""
 
 createGuessThread :: ChannelId -> UserId -> UserId -> DiscordHandler ChannelId
@@ -178,18 +179,49 @@ createGuessThread cid playerId1 playerId2 = do
                 Left err -> echo ("Failed to start thread in channel " <> showT cid <> ", " <> showT err) >> return cid
         Left err -> echo ("Failed to send message to channel " <> showT cid <> ", " <> showT err) >> return cid
 
+requestPlayerName :: UserId -> DiscordHandler Text
+requestPlayerName userId = do
+    result <- restCall $ R.GetUser userId
+    case result of
+        Right user -> return $ fromMaybe (userName user) (userGlobalName user)
+        Left err -> do
+            echo "Failed to get user name"
+            --echo "Failed to get user with id " <> showT userId <> ", " <> showT err
+            return "UNKNOWN"
+
+sendPlayerNamesMsg :: ChannelId -> Text -> Text -> DiscordHandler (Maybe StoredMessage)
+sendPlayerNamesMsg cid name1 name2 =
+    let
+        truncOrPad = T.take 30 . (<> T.replicate 30 (T.singleton ' '))
+    in do
+        let txt = "`" <> truncOrPad name1 <> "`          `" <> truncOrPad name2 <> "`"
+
+        msgResult <- restCall $ R.CreateMessage cid txt
+        case msgResult of
+            Right msg -> return $ Just (StoredMessage cid (messageId msg))
+            Left err -> do
+                echo $ "Failed to send player names message to channel " <> showT cid <> ", " <> showT err
+                return Nothing
+
 sendInitialRowMsg :: ChannelId -> DiscordHandler (Maybe StoredMessage)
 sendInitialRowMsg cid = do
     msgResult <- restCall $ R.CreateMessage cid ":black_large_square: :black_large_square: :black_large_square: :black_large_square: :black_large_square:          :black_large_square: :black_large_square: :black_large_square: :black_large_square: :black_large_square:"
     case msgResult of
         Right msg -> return $ Just (StoredMessage cid (messageId msg))
         Left err  -> do
-            echo $ "Failed to send message to channel " <> showT cid <> ", " <> showT err
+            echo $ "Failed to send initial row message to channel " <> showT cid <> ", " <> showT err
             return Nothing
 
 updateRowWithGuess :: Game -> StoredMessage -> Text -> DiscordHandler ()
 updateRowWithGuess game msg txt = do
     _ <- editMsg msg $ genColourHints game txt
+    echo ""
+
+updateRowWithTarget :: Game -> StoredMessage -> DiscordHandler ()
+updateRowWithTarget game msg = do
+    case gameCurrentPlayer game of
+        0 -> editMsg msg ":black_large_square: :black_large_square: :black_large_square: :black_large_square: :black_large_square:          <a:target_square_1:1512552920586129650> <a:target_square_1:1512552920586129650> <a:target_square_1:1512552920586129650> <a:target_square_1:1512552920586129650> <a:target_square_1:1512552920586129650>"
+        1 -> editMsg msg "<a:target_square_1:1512552920586129650> <a:target_square_1:1512552920586129650> <a:target_square_1:1512552920586129650> <a:target_square_1:1512552920586129650> <a:target_square_1:1512552920586129650>          :black_large_square: :black_large_square: :black_large_square: :black_large_square: :black_large_square:"
     echo ""
 
 editMsg :: StoredMessage -> Text -> DiscordHandler StoredMessage
@@ -289,15 +321,15 @@ onMessageCreate msg globalState = do
     let uid = userId $ messageAuthor msg
     let maybeGame = getGameOfUser uid games
     for_ maybeGame $ \game -> do
-        echo $ "Current Turn: " <> showT game
+        --echo $ "Current Turn: " <> showT game
         let maybeUpdatedGame = processPlayerAction game (messageChannelId msg) uid txt
         case maybeUpdatedGame of
             Just updatedGame -> do
-                echo $ "Current Turn after Update: " <> showT updatedGame
+                --echo $ "Current Turn after Update: " <> showT updatedGame
                 for_ (getCurrentTurnMsg game) $ \storedMsg -> do
                     updateRowWithGuess game storedMsg txt
                     -- First, check if the guess matches the opponent's hidden word
-                    if Just txt == (playerHiddenWord <$> getOpponent game) then do
+                    if txt == (playerHiddenWord $ getOpponent game) then do
                         let updatedGames = deleteGame game games
                         liftIO $ writeIORef globalState (GlobalState updatedGames)
                         sendReaction (messageChannelId msg) (messageId msg) ":partying_face:"
@@ -325,10 +357,12 @@ onMessageCreate msg globalState = do
                         let updatedGames = updatedGame : deleteGame game games
                         liftIO $ writeIORef globalState (GlobalState updatedGames)
                         sendReaction (messageChannelId msg) (messageId msg) ":white_check_mark:"
-                        case getPlayerByIndex updatedGame (gameCurrentPlayer updatedGame) of
-                            Just p -> void . restCall $ R.CreateMessage (messageChannelId msg) ("<@" <> showT (playerUserId p) <> ">'s turn")
-                            Nothing -> echo ""
+                        let p = getPlayerByIndex updatedGame (gameCurrentPlayer updatedGame)
+                        void . restCall $ R.CreateMessage (messageChannelId msg) ("<@" <> showT (playerUserId p) <> ">'s turn")
                         echo "No Winner Yet!"
+                        -- Add the target squares to the last player's column
+                        for_ (getCurrentTurnMsg updatedGame) $ \storedMsg -> do
+                            updateRowWithTarget updatedGame storedMsg
             Nothing -> sendReaction (messageChannelId msg) (messageId msg) ":x:"
     where
         sendWinnerMsg :: ChannelId -> User -> Text -> DiscordHandler ()
@@ -350,40 +384,50 @@ onMessageReactionAdd reaction globalState = do
         GlobalState games <- liftIO $ readIORef globalState
         let maybeGame = getGameOfUser userId games
         for_ maybeGame $ \game -> do
-            let maybePlayer2 = getPlayerByIndex game 1
-            for_ maybePlayer2 $ \player2 -> do
-                when (msgId == storedMessageId (gameChallengeMsg game) && (gameCurrentTurn game == -1) && (playerUserId player2 == userId)) $ do
-                    let challengerId = gameChallengerId game
+            let player2 = getPlayerByIndex game 1
+            when (msgId == storedMessageId (gameChallengeMsg game) && (gameCurrentTurn game == -1) && (playerUserId player2 == userId)) $ do
+                let challengerId = gameChallengerId game
 
-                    -- Create the thread where players will send guesses
-                    threadId <- createGuessThread channelId challengerId userId
+                -- Create the thread where players will send guesses
+                threadId <- createGuessThread channelId challengerId userId
 
-                    -- Create the 6 rows required by the Worduel game, these will be edited as the rounds progress
-                    msgs <- catMaybes <$> replicateM 6 (sendInitialRowMsg channelId)
+                -- Send the message containing the player's names
+                let player1 = getPlayerByIndex game 0
+                let player1Name = playerName player1
+                let player2Name = playerName player2
+                maybePlayerNamesMsg <- sendPlayerNamesMsg channelId player1Name player2Name
 
-                    -- Generate the hidden words and send them to the players
-                    wordIndex1 <- randomRIO (0, length targetWords - 1)
-                    wordIndex2 <- randomRIO (0, length targetWords - 1)
-                    let word1 = targetWords !! wordIndex1
-                    let word2 = targetWords !! wordIndex2
-                    sendDM challengerId word1
-                    sendDM userId word2
+                -- Create the 6 rows required by the Worduel game, these will be edited as the rounds progress
+                msgs <- catMaybes <$> replicateM 6 (sendInitialRowMsg channelId)
 
-                    let updatedPlayer1 = Player { playerUserId = challengerId, playerHiddenWord = word1 }
-                    let updatedPlayer2 = Player { playerUserId = userId, playerHiddenWord = word2 }
-                    let updatedGame = Game
-                            { gameId = gameId game
-                            , gameGuessChannelId = Just threadId
-                            , gameChallengerId = challengerId
-                            , gameChallengeMsg = gameChallengeMsg game
-                            , gamePlayers = [updatedPlayer1, updatedPlayer2]
-                            , gameCurrentPlayer = 0
-                            , gameCurrentTurn = 0
-                            , gameGuesses = msgs }
-                    void . restCall $ R.CreateMessage threadId ("<@" <> showT challengerId <> ">'s turn")
+                -- Generate the hidden words and send them to the players
+                wordIndex1 <- randomRIO (0, length targetWords - 1)
+                wordIndex2 <- randomRIO (0, length targetWords - 1)
+                let word1 = targetWords !! wordIndex1
+                let word2 = targetWords !! wordIndex2
+                sendDM challengerId word1
+                sendDM userId word2
 
-                    let updatedGames = updatedGame : deleteGame game games
-                    liftIO $ writeIORef globalState (GlobalState updatedGames)
+                let updatedPlayer1 = Player { playerUserId = challengerId, playerName = player1Name, playerHiddenWord = word1 }
+                let updatedPlayer2 = Player { playerUserId = userId, playerName = player2Name, playerHiddenWord = word2 }
+                let updatedGame = Game
+                        { gameId = gameId game
+                        , gameGuessChannelId = Just threadId
+                        , gameChallengerId = challengerId
+                        , gameChallengeMsg = gameChallengeMsg game
+                        , gamePlayers = [updatedPlayer1, updatedPlayer2]
+                        , gamePlayerNamesMsg = maybePlayerNamesMsg
+                        , gameCurrentPlayer = 0
+                        , gameCurrentTurn = 0
+                        , gameGuesses = msgs }
+                void . restCall $ R.CreateMessage threadId ("<@" <> showT challengerId <> ">'s turn")
+
+                -- Add the target squares to the 2nd player's column
+                for_ (getCurrentTurnMsg updatedGame) $ \storedMsg -> do
+                    updateRowWithTarget updatedGame storedMsg
+
+                let updatedGames = updatedGame : deleteGame game games
+                liftIO $ writeIORef globalState (GlobalState updatedGames)
     else when (emojiName emoji == "❌") $ do
         GlobalState games <- liftIO $ readIORef globalState
         let maybeGame = getGameOfUser userId games

@@ -22,6 +22,7 @@ data StoredMessage = StoredMessage
 
 data Player = Player
     { playerUserId :: UserId
+    , playerName :: Text
     , playerHiddenWord :: Text
     } deriving (Eq, Show)
 
@@ -30,6 +31,7 @@ data Game = Game
     , gameGuessChannelId :: Maybe ChannelId
     , gameChallengerId :: UserId
     , gameChallengeMsg :: StoredMessage
+    , gamePlayerNamesMsg :: Maybe StoredMessage
     , gamePlayers :: [Player]
     , gameCurrentPlayer :: Int
     , gameCurrentTurn :: Int
@@ -42,6 +44,7 @@ createGame player1 player2 challengeMsg = Game
     , gameGuessChannelId = Nothing
     , gameChallengerId = playerUserId player1
     , gameChallengeMsg = challengeMsg
+    , gamePlayerNamesMsg = Nothing
     , gamePlayers = [player1, player2]
     , gameCurrentPlayer = 0
     , gameCurrentTurn = -1
@@ -58,6 +61,7 @@ processPlayerAction game cid uid guess = do
                , gameGuessChannelId = gameGuessChannelId
                , gameChallengerId = gameChallengerId
                , gameChallengeMsg = gameChallengeMsg
+               , gamePlayerNamesMsg = gamePlayerNamesMsg
                , gamePlayers = ps
                , gameCurrentPlayer = getNextPlayerIndex game
                , gameCurrentTurn = currentTurn + 1
@@ -70,22 +74,18 @@ processPlayerAction game cid uid guess = do
             , gameGuessChannelId = gameGuessChannelId
             , gameChallengerId = gameChallengerId
             , gameChallengeMsg = gameChallengeMsg
+            , gamePlayerNamesMsg = gamePlayerNamesMsg
             , gamePlayers = ps
             , gameCurrentPlayer = currentPlayer
             , gameCurrentTurn = currentTurn
             , gameGuesses = guesses } = game
         activePlayerIndex = findIndex (\p -> uid == playerUserId p) ps
 
-getOpponent :: Game -> Maybe Player
+getOpponent :: Game -> Player
 getOpponent g = getPlayerByIndex g (getNextPlayerIndex g)
 
-getPlayerByIndex :: Game -> Int -> Maybe Player
-getPlayerByIndex Game { gamePlayers = players } playerIndex = getFromList players playerIndex 0
-    where
-        getFromList [] _ _ = Nothing
-        getFromList (p : ps) c i
-            | i == c    = Just p
-            | otherwise = getFromList ps c (i + 1)
+getPlayerByIndex :: Game -> Int -> Player
+getPlayerByIndex Game { gamePlayers = players } index = players !! index
 
 getPlayerById :: Game -> UserId -> Maybe Player
 getPlayerById Game { gamePlayers = players } = getFromList players
