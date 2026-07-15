@@ -317,7 +317,7 @@ onInteractionCreate intr globalState = case intr of
 onMessageCreate :: Message -> IORef GlobalState -> DiscordHandler ()
 onMessageCreate msg globalState = do
     GlobalState games <- liftIO $ readIORef globalState
-    let txt = messageContent msg
+    let txt = T.toLower $ messageContent msg
     let uid = userId $ messageAuthor msg
     let maybeGame = getGameOfUser uid games
     for_ maybeGame $ \game -> do
