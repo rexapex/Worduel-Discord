@@ -34,13 +34,13 @@ worduel = do
     echo "Worduel!"
 
     tok <- getToken
-    guildId <- getGuildId
+    maybeGuildId <- getGuildId
 
     globalState <- newIORef $ GlobalState []
 
     -- Open ghci and run  [[ :info RunDiscordOpts ]] to see available fields
     err <- runDiscord $ def { discordToken = tok
-                            , discordOnEvent = onDiscordEvent globalState guildId
+                            , discordOnEvent = onDiscordEvent globalState maybeGuildId
                             }
     TIO.putStrLn err
 
@@ -260,7 +260,7 @@ getGameOfUser uid games = do
         y = find x games
     y
 
-onDiscordEvent :: IORef GlobalState -> GuildId -> Event -> DiscordHandler ()
+onDiscordEvent :: IORef GlobalState -> Maybe GuildId -> Event -> DiscordHandler ()
 onDiscordEvent globalState guildId event = case event of
     Ready _ _ _ _ _ _ (PartialApplication appId _) -> runEventHandler $ onReady appId guildId
     InteractionCreate intr                         -> runEventHandler $ onInteractionCreate intr globalState
@@ -275,27 +275,36 @@ runEventHandler action = do
         Left e -> echo $ "Event Handler Exception: " <> showT e
         Right h -> pure h
 
-onReady :: ApplicationId -> GuildId -> DiscordHandler ()
-onReady appId guildId = do
+onReady :: ApplicationId -> Maybe GuildId -> DiscordHandler ()
+onReady appId maybeGuildId = do
     echo "Bot ready!"
 
-    appCmdRegistrations <- mapM tryRegistering mySlashCommands
+    mapM tryRegisteringGlobal mySlashCommands
 
-    case sequence appCmdRegistrations of
-        Left err ->
-            echo $ "Failed to register some commands: " <> showT err
-        Right cmds -> do
-            echo $ "Registered " <> showT (length cmds) <> " command(s)"
-            unregisterOutdatedCommands cmds
+    case maybeGuildId of
+        Just guildId -> do
+            appCmdRegistrations <- mapM (tryRegistering guildId) mySlashCommands
+
+            case sequence appCmdRegistrations of
+                Left err ->
+                    echo $ "Failed to register some commands: " <> showT err
+                Right cmds -> do
+                    echo $ "Registered " <> showT (length cmds) <> " command(s)"
+                    unregisterOutdatedCommands guildId cmds
+        Nothing -> echo "Not registering guild commands, no guild id given"
 
     return ()
 
     where
-        tryRegistering cmd = case registration cmd of
+        tryRegisteringGlobal cmd = case registration cmd of
+            Just reg -> restCall $ R.CreateGlobalApplicationCommand appId reg
+            Nothing  -> pure . Left $ RestCallErrorCode 0 "" ""
+
+        tryRegistering guildId cmd = case registration cmd of
             Just reg -> restCall $ R.CreateGuildApplicationCommand appId guildId reg
             Nothing  -> pure . Left $ RestCallErrorCode 0 "" ""
 
-        unregisterOutdatedCommands validCmds = do
+        unregisterOutdatedCommands guildId validCmds = do
             registered <- restCall $ R.GetGuildApplicationCommands appId guildId
             case registered of
                 Left err ->
