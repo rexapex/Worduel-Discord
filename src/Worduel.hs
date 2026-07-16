@@ -98,7 +98,7 @@ challenge = SlashCommand
                         -- Create a game, create a player, link the player to the game
                         case guildId of
                             Just _ -> do
-                                createChallengeMsg intr sid maybeOptions globalState
+                                createChallengeMsg intr sid guildId maybeOptions globalState
 
                             Nothing -> do
                                 void . restCall $
@@ -116,8 +116,8 @@ challenge = SlashCommand
                 echo "Failed to create a new game, couldn't get ID of user"
     }
 
-createChallengeMsg :: Interaction -> UserId -> Maybe OptionsData -> IORef GlobalState -> DiscordHandler ()
-createChallengeMsg intr senderId maybeOptions globalState = do
+createChallengeMsg :: Interaction -> UserId -> Maybe GuildId -> Maybe OptionsData -> IORef GlobalState -> DiscordHandler ()
+createChallengeMsg intr senderId guildId maybeOptions globalState = do
     case maybeOptions of
         Just (OptionsDataValues values) -> do
             let maybePlayerOption = find(\case OptionDataValueUser { optionDataValueName = name } -> name == "player"
@@ -143,8 +143,8 @@ createChallengeMsg intr senderId maybeOptions globalState = do
                                         sendReaction channelId msgId ":white_check_mark:"
                                         sendReaction channelId msgId ":x:"
 
-                                        senderName <- requestPlayerName senderId
-                                        opponentName <- requestPlayerName opponentId
+                                        senderName   <- requestPlayerName senderId guildId
+                                        opponentName <- requestPlayerName opponentId guildId
 
                                         let player1 = Player { playerUserId = senderId, playerName = senderName, playerHiddenWord = "" }
                                         let player2 = Player { playerUserId = opponentId, playerName = opponentName, playerHiddenWord = "" }
@@ -179,15 +179,26 @@ createGuessThread cid playerId1 playerId2 = do
                 Left err -> echo ("Failed to start thread in channel " <> showT cid <> ", " <> showT err) >> return cid
         Left err -> echo ("Failed to send message to channel " <> showT cid <> ", " <> showT err) >> return cid
 
-requestPlayerName :: UserId -> DiscordHandler Text
-requestPlayerName userId = do
+requestFallbackPlayerName :: UserId -> DiscordHandler Text
+requestFallbackPlayerName userId = do
     result <- restCall $ R.GetUser userId
     case result of
         Right user -> return $ fromMaybe (userName user) (userGlobalName user)
-        Left err -> do
+        Left _     -> do
             echo "Failed to get user name"
-            --echo "Failed to get user with id " <> showT userId <> ", " <> showT err
             return "UNKNOWN"
+
+requestPlayerName :: UserId -> Maybe GuildId -> DiscordHandler Text
+requestPlayerName userId Nothing = requestFallbackPlayerName userId
+requestPlayerName userId (Just guildId) = do
+    result <- restCall $ R.GetGuildMember guildId userId
+    case result of 
+        Right member -> do
+            let maybeNickname = memberNick member
+            case maybeNickname of
+                Just nickname -> return nickname
+                Nothing       -> requestFallbackPlayerName userId
+        Left _ -> requestFallbackPlayerName userId
 
 sendPlayerNamesMsg :: ChannelId -> Text -> Text -> DiscordHandler (Maybe StoredMessage)
 sendPlayerNamesMsg cid name1 name2 =
