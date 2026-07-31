@@ -26,6 +26,8 @@ dependencies:
 - unliftio
 - random
 - exceptions
+- containers
+- stm
 
 ghc-options:
 - -Wall

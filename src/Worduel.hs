@@ -14,8 +14,9 @@ import qualified Data.Text.IO as TIO
 import Control.Monad (forM_, void, replicateM, when)
 import Control.Monad.Catch (try, SomeException)
 import Control.Monad.IO.Class
+import Control.Concurrent.STM
 import Data.List (find, deleteBy)
-import Data.IORef
+import qualified Data.Map.Strict as M
 import Data.Foldable (for_)
 import Data.Maybe (catMaybes, fromMaybe)
 
@@ -27,7 +28,8 @@ import Discord.Requests (MessageDetailedOpts(MessageDetailedOpts))
 import WordList (targetWords)
 import qualified Discord.Interactions as R
 
-newtype GlobalState = GlobalState  [Game]
+--newtype GlobalState = GlobalState [Game]
+type Games = TVar (M.Map UserId (TVar Game))
 
 worduel :: IO ()
 worduel = do
@@ -36,11 +38,11 @@ worduel = do
     tok <- getToken
     maybeGuildId <- getGuildId
 
-    globalState <- newIORef $ GlobalState []
+    games <- newTVarIO M.empty :: IO Games
 
     -- Open ghci and run  [[ :info RunDiscordOpts ]] to see available fields
     err <- runDiscord $ def { discordToken = tok
-                            , discordOnEvent = onDiscordEvent globalState maybeGuildId
+                            , discordOnEvent = onDiscordEvent games maybeGuildId
                             }
     TIO.putStrLn err
 
@@ -49,7 +51,7 @@ worduel = do
 data SlashCommand = SlashCommand
     { name :: Text
     , registration :: Maybe CreateApplicationCommand
-    , handler :: Interaction -> IORef GlobalState -> Maybe OptionsData -> DiscordHandler ()
+    , handler :: Interaction -> Games -> Maybe OptionsData -> DiscordHandler ()
     }
 
 mySlashCommands :: [SlashCommand]
@@ -74,8 +76,8 @@ challenge = SlashCommand
         , createDefaultMemberPermissions = Nothing
         , createDMPermission = Nothing
         }
-    , handler = \intr globalState maybeOptions -> do
-        GlobalState games <- liftIO $ readIORef globalState
+    , handler = \intr games maybeOptions -> do
+        --GlobalState games <- liftIO $ readIORef globalState
         let MemberOrUser memberOrUser = interactionUser intr
         let senderId = case memberOrUser  of
                            Left m  -> userId <$> memberUser m
@@ -83,10 +85,11 @@ challenge = SlashCommand
         let guildId = interactionGuildId intr
 
         case senderId of
-            Just sid -> do
-                -- TODO - This should also fail if the opponent is in a game
-                let maybeGame = getGameOfUser sid games
-                case maybeGame of
+            Just sid -> liftIO $ atomically $ do
+                gameMap <- readTVar games
+                --let maybeGame = getGameOfUser sid games
+                --case maybeGame of
+                case M.lookup sid gameMap of
                     Just _ -> do
                         void . restCall $
                             R.CreateInteractionResponse
@@ -95,11 +98,15 @@ challenge = SlashCommand
                                 (interactionResponseBasic "You're already in a game!")
                         echo "Failed to create game, user is already in a game!"
                     Nothing             -> do
-                        -- Create a game, create a player, link the player to the game
+                        -- Create a challenge msg then add the returned game to the global map
                         case guildId of
                             Just _ -> do
-                                createChallengeMsg intr sid guildId maybeOptions globalState
-
+                                maybeGame <- createChallengeMsg intr sid guildId maybeOptions
+                                case maybeGame of
+                                    Just game -> do
+                                        gameVar <- newTVar game :: TVar Game
+                                        forM_ (gamePlayers game) $ \p -> modifyTVar' games (M.insert (playerUserId p) gameVar)
+                                    Nothing   -> echo "Failed to add game to map, no game object"
                             Nothing -> do
                                 void . restCall $
                                     R.CreateInteractionResponse
@@ -116,8 +123,8 @@ challenge = SlashCommand
                 echo "Failed to create a new game, couldn't get ID of user"
     }
 
-createChallengeMsg :: Interaction -> UserId -> Maybe GuildId -> Maybe OptionsData -> IORef GlobalState -> DiscordHandler ()
-createChallengeMsg intr senderId guildId maybeOptions globalState = do
+createChallengeMsg :: Interaction -> UserId -> Maybe GuildId -> Maybe OptionsData -> DiscordHandler (Maybe Game)
+createChallengeMsg intr senderId guildId maybeOptions = do
     case maybeOptions of
         Just (OptionsDataValues values) -> do
             let maybePlayerOption = find(\case OptionDataValueUser { optionDataValueName = name } -> name == "player"
@@ -150,16 +157,20 @@ createChallengeMsg intr senderId guildId maybeOptions globalState = do
                                         let player2 = Player { playerUserId = opponentId, playerName = opponentName, playerHiddenWord = "" }
                                         let newGame = createGame player1 player2 (StoredMessage channelId msgId)
 
-                                        GlobalState games <- liftIO $ readIORef globalState
-                                        liftIO $ writeIORef globalState (GlobalState (newGame : games))
+                                        --GlobalState games <- liftIO $ readIORef globalState
+                                        --liftIO $ writeIORef globalState (GlobalState (newGame : games))
+                                        return $ Just newGame
 
                                     Left err -> echo $ "Failed to fetch original message: " <> showT err
+                                                >> return Nothing
                             Left err -> echo $ "Failed to send challenge msg response: " <> showT err
+                                        >> return Nothing
                     else void . restCall $ R.CreateInteractionResponse
                             (interactionId intr)
                             (interactionToken intr)
                             (interactionResponseBasic "Invalid opponent");
-        _ -> echo ""
+                        >> return Nothing
+        _ -> return Nothing
 
 createGuessThread :: ChannelId -> UserId -> UserId -> DiscordHandler ChannelId
 createGuessThread cid playerId1 playerId2 = do
@@ -263,20 +274,20 @@ sendReaction :: ChannelId -> MessageId -> Text -> DiscordHandler ()
 sendReaction cid mid txt = do
     void . restCall $ R.CreateReaction (cid, mid) txt
 
-getGameOfUser :: UserId -> [Game] -> Maybe Game
-getGameOfUser uid games = do 
-    let x :: Game -> Bool
-        x g = uid `elem` [ playerUserId p | p <- gamePlayers g ]
-    let y :: Maybe Game
-        y = find x games
-    y
+--getGameOfUser :: UserId -> [Game] -> Maybe Game
+--getGameOfUser uid games = do 
+--    let x :: Game -> Bool
+--        x g = uid `elem` [ playerUserId p | p <- gamePlayers g ]
+--    let y :: Maybe Game
+--        y = find x games
+--    y
 
-onDiscordEvent :: IORef GlobalState -> Maybe GuildId -> Event -> DiscordHandler ()
-onDiscordEvent globalState guildId event = case event of
+onDiscordEvent :: Games -> Maybe GuildId -> Event -> DiscordHandler ()
+onDiscordEvent games guildId event = case event of
     Ready _ _ _ _ _ _ (PartialApplication appId _) -> runEventHandler $ onReady appId guildId
-    InteractionCreate intr                         -> runEventHandler $ onInteractionCreate intr globalState
-    MessageCreate msg                              -> runEventHandler $ onMessageCreate msg globalState
-    MessageReactionAdd reaction                    -> runEventHandler $ onMessageReactionAdd reaction globalState
+    InteractionCreate intr                         -> runEventHandler $ onInteractionCreate intr games
+    MessageCreate msg                              -> runEventHandler $ onMessageCreate msg games
+    MessageReactionAdd reaction                    -> runEventHandler $ onMessageReactionAdd reaction games
     _                                              -> return ()
 
 runEventHandler :: DiscordHandler () -> DiscordHandler ()
@@ -326,21 +337,23 @@ onReady appId maybeGuildId = do
                     in
                         forM_ outdatedIds $ restCall . R.DeleteGuildApplicationCommand appId guildId
 
-onInteractionCreate :: Interaction -> IORef GlobalState -> DiscordHandler ()
-onInteractionCreate intr globalState = case intr of
+onInteractionCreate :: Interaction -> Games -> DiscordHandler ()
+onInteractionCreate intr games = case intr of
     cmd@InteractionApplicationCommand { applicationCommandData = input } ->
         case find (\c -> applicationCommandDataName input == name c) mySlashCommands of
-            Just found -> handler found cmd globalState (optionsData input)
+            Just found -> handler found cmd games (optionsData input)
             Nothing    -> echo "Unknown slash command (registrations out of date?)"
     _ -> return ()
 
-onMessageCreate :: Message -> IORef GlobalState -> DiscordHandler ()
-onMessageCreate msg globalState = do
-    GlobalState games <- liftIO $ readIORef globalState
+onMessageCreate :: Message -> Games -> DiscordHandler ()
+onMessageCreate msg games = liftIO $ atomically $ do
+    --GlobalState games <- liftIO $ readIORef globalState
     let txt = T.toLower $ messageContent msg
     let uid = userId $ messageAuthor msg
-    let maybeGame = getGameOfUser uid games
-    for_ maybeGame $ \game -> do
+    --let maybeGame = getGameOfUser uid games
+    gameMap <- readTVar games
+    gameVar <- M.lookup uid gameMap
+    for_ gameVar $ \game -> do
         --echo $ "Current Turn: " <> showT game
         let maybeUpdatedGame = processPlayerAction game (messageChannelId msg) uid txt
         case maybeUpdatedGame of
@@ -350,32 +363,36 @@ onMessageCreate msg globalState = do
                     updateRowWithGuess game storedMsg txt
                     -- First, check if the guess matches the opponent's hidden word
                     if txt == (playerHiddenWord $ getOpponent game) then do
-                        let updatedGames = deleteGame game games
-                        liftIO $ writeIORef globalState (GlobalState updatedGames)
+                        --let updatedGames = deleteGame game games
+                        --liftIO $ writeIORef globalState (GlobalState updatedGames)
+                        forM_ (gamePlayers game) $ do \p -> modifyTVar' games (M.delete (playerUserId p))
                         sendReaction (messageChannelId msg) (messageId msg) ":partying_face:"
                         sendWinnerMsg (messageChannelId msg) (messageAuthor msg) " has won the duel!"
                         mapM_ (\p -> sendWordRevealMsg (messageChannelId msg) p) (gamePlayers game)
                         echo "Guesser Wins!"
                     -- Second, check if the guess matches the current player's hidden word
                     else if Just txt == (playerHiddenWord <$> getPlayerById game uid) then do
-                        let updatedGames = deleteGame game games
-                        liftIO $ writeIORef globalState (GlobalState updatedGames)
+                        --let updatedGames = deleteGame game games
+                        --liftIO $ writeIORef globalState (GlobalState updatedGames)
+                        forM_ (gamePlayers game) $ do \p -> modifyTVar' games (M.delete (playerUserId p))
                         sendReaction (messageChannelId msg) (messageId msg) ":sob:"
                         sendWinnerMsg (messageChannelId msg) (messageAuthor msg) " guessed their own word!"
                         mapM_ (\p -> sendWordRevealMsg (messageChannelId msg) p) (gamePlayers game)
                         echo "Opponent Wins!"
                     -- Third, check if this was the final turn
                     else if gameCurrentTurn game == 5 then do
-                        let updatedGames = deleteGame game games
-                        liftIO $ writeIORef globalState (GlobalState updatedGames)
+                        --let updatedGames = deleteGame game games
+                        --liftIO $ writeIORef globalState (GlobalState updatedGames)
+                        forM_ (gamePlayers game) $ do \p -> modifyTVar' games (M.delete (playerUserId p))
                         sendReaction (messageChannelId msg) (messageId msg) ":thumbsdown:"
                         sendWinnerMsg (messageChannelId msg) (messageAuthor msg) " failed to guess correctly, game ends in a draw!"
                         mapM_ (\p -> sendWordRevealMsg (messageChannelId msg) p) (gamePlayers game)
                         echo "Draw!"
                     -- Else, no player has won so update the game
                     else do
-                        let updatedGames = updatedGame : deleteGame game games
-                        liftIO $ writeIORef globalState (GlobalState updatedGames)
+                        --let updatedGames = updatedGame : deleteGame game games
+                        --liftIO $ writeIORef globalState (GlobalState updatedGames)
+                        writeTVar gameVar updatedGame
                         sendReaction (messageChannelId msg) (messageId msg) ":white_check_mark:"
                         let p = getPlayerByIndex updatedGame (gameCurrentPlayer updatedGame)
                         void . restCall $ R.CreateMessage (messageChannelId msg) ("<@" <> showT (playerUserId p) <> ">'s turn")
@@ -391,19 +408,22 @@ onMessageCreate msg globalState = do
         sendWordRevealMsg :: ChannelId -> Player -> DiscordHandler ()
         sendWordRevealMsg cid p = void . restCall $ R.CreateMessage cid ("<@" <> showT (playerUserId p) <> ">'s word was **" <> (playerHiddenWord p) <> "**")
 
-onMessageReactionAdd :: ReactionInfo -> IORef GlobalState -> DiscordHandler ()
-onMessageReactionAdd reaction globalState = do
+onMessageReactionAdd :: ReactionInfo -> Games -> DiscordHandler ()
+onMessageReactionAdd reaction games globalState = do
     let msgId = reactionMessageId reaction
     let channelId = reactionChannelId reaction
     let userId = reactionUserId reaction
     let emoji = reactionEmoji reaction
 
     echo $ emojiName emoji
-    if emojiName emoji == "✅" then do
+    if emojiName emoji == "✅" then liftIO $ atomically $ do
         -- Get the game, get the stored msg, get the channel id
-        GlobalState games <- liftIO $ readIORef globalState
-        let maybeGame = getGameOfUser userId games
-        for_ maybeGame $ \game -> do
+        gameMap <- readTVar games
+        --GlobalState games <- liftIO $ readIORef globalState
+        --let maybeGame = getGameOfUser userId games
+        --for_ maybeGame $ \game -> do
+        gameVar <- M.lookup userId gameMap
+        for_ gameVar $ \game -> do
             let player2 = getPlayerByIndex game 1
             when (msgId == storedMessageId (gameChallengeMsg game) && (gameCurrentTurn game == -1) && (playerUserId player2 == userId)) $ do
                 let challengerId = gameChallengerId game
@@ -446,16 +466,30 @@ onMessageReactionAdd reaction globalState = do
                 for_ (getCurrentTurnMsg updatedGame) $ \storedMsg -> do
                     updateRowWithTarget updatedGame storedMsg
 
-                let updatedGames = updatedGame : deleteGame game games
-                liftIO $ writeIORef globalState (GlobalState updatedGames)
-    else when (emojiName emoji == "❌") $ do
-        GlobalState games <- liftIO $ readIORef globalState
-        let maybeGame = getGameOfUser userId games
-        for_ maybeGame $ \game -> do
+                writeTVar gameVar updatedGame
+                --let updatedGames = updatedGame : deleteGame game games
+                --liftIO $ writeIORef globalState (GlobalState updatedGames)
+    else when (emojiName emoji == "❌") $ liftIO $ atomically $ do
+        --GlobalState games <- liftIO $ readIORef globalState
+        gameMap <- readTVar games
+        --let maybeGame = getGameOfUser userId games
+        --for_ maybeGame $ \game -> do
+        for_ (M.lookup userId gameMap) $ \gameVar -> do
+            game <- readTVar gameVar
             when (userId `elem` ([playerUserId p | p <- gamePlayers game])) $ do
                 void . restCall $ R.DeleteMessage (channelId, storedMessageId $ gameChallengeMsg game)
-                let updatedGames = deleteGame game games
-                liftIO $ writeIORef globalState (GlobalState updatedGames)
+                forM_ (gamePlayers game) $ do \p -> modifyTVar' games (M.delete (playerUserId p))
+                --let updatedGames = deleteGame game games
+                --liftIO $ writeIORef globalState (GlobalState updatedGames)
 
-deleteGame :: Game -> [Game] -> [Game]
-deleteGame = deleteBy (\x y -> gameId x == gameId y)
+--deleteGame :: Game -> [Game] -> [Game]
+--deleteGame = deleteBy (\x y -> gameId x == gameId y)
+
+getGameVar :: Games -> UserId -> Maybe Game
+getGameVar games uid = atomically $ do
+    gameMap <- readTVar games
+    case M.lookup sid gameMap of
+        Just gameVar -> atomically $ do
+            game <- readTVar gameVar
+            Just game
+        Nothing -> Nothing
