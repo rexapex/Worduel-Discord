@@ -27,7 +27,7 @@ dependencies:
 - random
 - exceptions
 - containers
-- stm
+- strict-concurrency
 
 ghc-options:
 - -Wall
