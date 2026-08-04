@@ -26,6 +26,11 @@ data Player = Player
     , playerHiddenWord :: Text
     } deriving (Eq, Show)
 
+data GameState = Creating
+               | Starting
+               | InGame
+               | Deleting
+
 data Game = Game
     { gameId :: GameId
     , gameGuessChannelId :: Maybe ChannelId
@@ -46,7 +51,7 @@ createGame player1 player2 challengeMsg = Game
     , gameChallengeMsg = challengeMsg
     , gamePlayerNamesMsg = Nothing
     , gamePlayers = [player1, player2]
-    , gameCurrentPlayer = 0
+    , gameCurrentPlayer = -1
     , gameCurrentTurn = -1
     , gameGuesses = [] }
 
