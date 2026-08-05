@@ -1,6 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Game (GameId, UserGame(..), StoredMessage(..), Player(..), Game(..), createGame, processPlayerAction, getOpponent, getPlayerByIndex, getPlayerById, getCurrentTurnMsg, genColourHints) where
+module Game (GameId, UserGame(..), StoredMessage(..), Player(..), GameState(..), Game(..), createGame
+    , gameIsWaitingForOpponent, gameIsInGame, gameIsStoppingGame
+    , processPlayerAction, getOpponent, getPlayerByIndex, getPlayerById, isFinalTurn, getCurrentTurnMsg, genColourHints) where
 
 import Data.List (findIndex, delete)
 import qualified Data.Text
@@ -26,29 +28,45 @@ data Player = Player
     , playerHiddenWord :: Text
     } deriving (Eq, Show)
 
+data GameState = CreatingGame
+               | WaitingForOpponent
+               | StartingGame
+               | InGame
+                    { gameStateCurrentPlayer :: Int
+                    , gameStateCurrentTurn :: Int
+                    , gameStateGuesses :: [StoredMessage] }
+               | StoppingGame
+    deriving Show
+
 data Game = Game
-    { gameId :: GameId
-    , gameGuessChannelId :: Maybe ChannelId
+    { gameGuessChannelId :: Maybe ChannelId
     , gameChallengerId :: UserId
     , gameChallengeMsg :: StoredMessage
     , gamePlayerNamesMsg :: Maybe StoredMessage
     , gamePlayers :: [Player]
-    , gameCurrentPlayer :: Int
-    , gameCurrentTurn :: Int
-    , gameGuesses :: [StoredMessage]
+    , gameState :: GameState
     } deriving Show
 
 createGame :: Player -> Player -> StoredMessage -> Game
 createGame player1 player2 challengeMsg = Game
-    { gameId = GameId $ playerUserId player1 -- TODO - Change this if players can participate in > 1 game at once
-    , gameGuessChannelId = Nothing
+    { gameGuessChannelId = Nothing
     , gameChallengerId = playerUserId player1
     , gameChallengeMsg = challengeMsg
     , gamePlayerNamesMsg = Nothing
     , gamePlayers = [player1, player2]
-    , gameCurrentPlayer = 0
-    , gameCurrentTurn = -1
-    , gameGuesses = [] }
+    , gameState = WaitingForOpponent }
+
+gameIsWaitingForOpponent :: Game -> Bool
+gameIsWaitingForOpponent Game { gameState = WaitingForOpponent {} } = True
+gameIsWaitingForOpponent _ = False
+
+gameIsInGame :: Game -> Bool
+gameIsInGame Game { gameState = InGame {} } = True
+gameIsInGame _ = False
+
+gameIsStoppingGame :: Game -> Bool
+gameIsStoppingGame Game { gameState = StoppingGame {} } = True
+gameIsStoppingGame _ = False
 
 processPlayerAction :: Game -> ChannelId -> UserId -> Text -> Maybe Game
 processPlayerAction game cid uid guess = do
@@ -56,30 +74,26 @@ processPlayerAction game cid uid guess = do
     if i == currentPlayer then do
         guessChannelId <- gameGuessChannelId
         if guessChannelId == cid && Data.Text.length guess == 5 && elem guess dictionary then
-            Just Game
-               { gameId = gameId
-               , gameGuessChannelId = gameGuessChannelId
-               , gameChallengerId = gameChallengerId
-               , gameChallengeMsg = gameChallengeMsg
-               , gamePlayerNamesMsg = gamePlayerNamesMsg
-               , gamePlayers = ps
-               , gameCurrentPlayer = getNextPlayerIndex game
-               , gameCurrentTurn = currentTurn + 1
-               , gameGuesses = guesses }
+            Just game
+                { gameState = InGame
+                    { gameStateCurrentPlayer = getNextPlayerIndex game
+                    , gameStateCurrentTurn = currentTurn + 1
+                    , gameStateGuesses = guesses }
+                }
         else Nothing
     else Nothing
+
     where
         Game
-            { gameId = gameId
-            , gameGuessChannelId = gameGuessChannelId
-            , gameChallengerId = gameChallengerId
-            , gameChallengeMsg = gameChallengeMsg
-            , gamePlayerNamesMsg = gamePlayerNamesMsg
-            , gamePlayers = ps
-            , gameCurrentPlayer = currentPlayer
-            , gameCurrentTurn = currentTurn
-            , gameGuesses = guesses } = game
-        activePlayerIndex = findIndex (\p -> uid == playerUserId p) ps
+            { gameGuessChannelId = gameGuessChannelId
+            , gamePlayers = players
+            , gameState = InGame
+                { gameStateCurrentPlayer = currentPlayer
+                , gameStateCurrentTurn = currentTurn
+                , gameStateGuesses = guesses }
+            } = game
+
+        activePlayerIndex = findIndex (\p -> uid == playerUserId p) players
 
 getOpponent :: Game -> Player
 getOpponent g = getPlayerByIndex g (getNextPlayerIndex g)
@@ -98,15 +112,18 @@ getPlayerById Game { gamePlayers = players } = getFromList players
                 Player { Game.playerUserId = uid } = p
 
 getNextPlayerIndex :: Game -> Int
-getNextPlayerIndex Game { gamePlayers = players, gameCurrentPlayer = currentPlayer } = (currentPlayer + 1) `mod` length players
+getNextPlayerIndex Game { gameState = InGame { gameStateCurrentPlayer = currentPlayer }, gamePlayers = players } = (currentPlayer + 1) `mod` length players
+getNextPlayerIndex Game { gameState = _ } = -1
+
+isFinalTurn :: Game -> Bool
+isFinalTurn Game { gameState = InGame { gameStateCurrentTurn = 5 } } = True
+isFinalTurn _ = False
 
 getCurrentTurnMsg :: Game -> Maybe StoredMessage
-getCurrentTurnMsg Game { gameCurrentTurn = currentTurn, gameGuesses = guesses } = getFromList guesses 0
-    where
-        getFromList [] _          = Nothing
-        getFromList (m : ms) turn
-            | turn == currentTurn = Just m
-            | otherwise           = getFromList ms (turn + 1)
+getCurrentTurnMsg Game { gameState = InGame { gameStateCurrentTurn = turn, gameStateGuesses = guesses } }
+    | turn >= 0 && turn <= 5 = Just $ guesses !! turn
+    | otherwise = Nothing
+getCurrentTurnMsg Game { gameState = _ } = Nothing
 
 genColourHints :: Game -> Text -> Text
 genColourHints Game { gamePlayers = players } txt = genHintsForPlayers players
