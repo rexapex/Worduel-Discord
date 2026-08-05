@@ -369,9 +369,10 @@ onMessageCreate msg games = do
             sendReaction (messageChannelId msg) (messageId msg) ":white_check_mark:"
             let p = getPlayerByIndex game (gameStateCurrentPlayer (gameState game))
             void . restCall $ R.CreateMessage (messageChannelId msg) ("<@" <> showT (playerUserId p) <> ">'s turn")
+            -- TODO - This is a race condition with updateRowWithGuess
             -- Add the target squares to the last player's column
-            for_ (getCurrentTurnMsg game) $ \storedMsg -> do
-                updateRowWithTarget game storedMsg
+            --for_ (getCurrentTurnMsg game) $ \storedMsg -> do
+            --    updateRowWithTarget game storedMsg
         InvalidGuess -> do
             sendReaction (messageChannelId msg) (messageId msg) ":x:"
         InvalidGameState state -> do
@@ -491,8 +492,9 @@ onMessageReactionAdd reaction games = do
                     void . restCall $ R.CreateMessage threadId ("<@" <> showT challengerId <> ">'s turn")
 
                     -- Add the target squares to the 2nd player's column
-                    for_ (getCurrentTurnMsg game) $ \storedMsg -> do
-                        updateRowWithTarget game storedMsg
+                    -- TODO - This is a race condition with updateRowWithGuess
+                    --for_ (getCurrentTurnMsg game) $ \storedMsg -> do
+                    --    updateRowWithTarget game storedMsg
     else if emojiName emoji == "❌" then do
         maybeGameVar <- liftIO $ getGameVar games userId
 
