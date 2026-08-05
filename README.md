@@ -15,6 +15,11 @@ Guess your opponent's word to win!
 
 3. Copy the emoji IDs into the getGreenSquare, getYellowSquare, and getRedSquare functions in the Game.hs source file.
 
-4. Use stack run to start the bot.
+4. In the Installation tab add the 'bot' scope to the Default Install Settings.
+   Add the permissions 'Add Reactions' 'Create Public Threads' 'Send Messages' 'Send Messages in Threads'.
 
-5. Use the /challenge <player> command to challenge someone to a game.
+5. Download GHCup and install GHC 9.2.8, Cabal 3.6.2.0, Stack 2.9.3.
+
+6. Use stack run to start the bot.
+
+7. Use the /challenge <player> command to challenge someone to a game.
